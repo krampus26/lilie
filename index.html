@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Proceduralne Lilie — Canvas 2D</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #050507;
+      color: #f3eef5;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 16px;
+    }
+    .frame {
+      position: relative;
+      width: min(540px, 94vw);
+      aspect-ratio: 9 / 16;
+      max-height: 82vh;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      background: #040406;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: pointer;
+    }
+    .controls {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    button {
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 14px;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.16); }
+    button:active { transform: scale(0.98); }
+    .hint {
+      font-size: 12.5px;
+      color: rgba(255, 255, 255, 0.55);
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <canvas id="scene"></canvas>
+  </div>
+  <div class="controls">
+    <button id="regen">Nowy układ</button>
+    <span class="hint">Kliknij płótno, aby wygenerować nowy wariant</span>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function resizeCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { w: rect.width, h: rect.height };
+    }
+
+    function drawStem(ctx, points, width, color) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length - 1; i++) {
+        const xc = (points[i].x + points[i + 1].x) / 2;
+        const yc = (points[i].y + points[i + 1].y) / 2;
+        ctx.quadraticCurveTo(points[i].x, points[i].y, xc, yc);
+      }
+      const last = points[points.length - 1];
+      ctx.lineTo(last.x, last.y);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawLeaf(ctx, x, y, angle, length, width, rand) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+
+      const grad = ctx.createLinearGradient(0, 0, length, 0);
+      grad.addColorStop(0, "#142916");
+      grad.addColorStop(0.55, "#234722");
+      grad.addColorStop(1, "#37692c");
+
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(
+        length * 0.35, -width * (0.8 + rand() * 0.25),
+        length * 0.78, -width * 0.55,
+        length, (rand() - 0.5) * 8
+      );
+      ctx.bezierCurveTo(
+        length * 0.78, width * 0.55,
+        length * 0.35, width * (0.8 + rand() * 0.25),
+        0, 0
+      );
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      // Centralny nerw liścia
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(length * 0.5, (rand() - 0.5) * 4, length * 0.94, 0);
+      ctx.strokeStyle = "rgba(155, 205, 120, 0.35)";
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // Subtelne włókna krawędziowe jak w nagraniu
+      ctx.strokeStyle = "rgba(220, 245, 225, 0.22)";
+      ctx.lineWidth = 0.7;
+      for (let i = 0; i < 24; i++) {
+        const t = 0.15 + (i / 24) * 0.8;
+        const px = length * t;
+        const env = Math.sin(t * Math.PI);
+        const py = (rand() > 0.5 ? 1 : -1) * width * 0.55 * env;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + (rand() - 0.3) * 10, py + (rand() - 0.5) * 10);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    function drawBud(ctx, x, y, angle, scale, rand) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.scale(scale, scale);
+
+      const budGrad = ctx.createLinearGradient(0, 24, 0, -34);
+      budGrad.addColorStop(0, "#244722");
+      budGrad.addColorStop(0.5, "#5d2339");
+      budGrad.addColorStop(1, "#b8325a");
+
+      ctx.beginPath();
+      ctx.moveTo(0, 24);
+      ctx.bezierCurveTo(-18, 6, -15, -22, 0, -36);
+      ctx.bezierCurveTo(15, -22, 18, 6, 0, 24);
+      ctx.fillStyle = budGrad;
+      ctx.fill();
+
+      // Jasne pasemka na pąku
+      ctx.strokeStyle = "rgba(255, 225, 238, 0.35)";
+      ctx.lineWidth = 0.9;
+      for (let i = -3; i <= 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * 2.2, 16);
+        ctx.quadraticCurveTo(i * 4.5, -8, i * 1.1, -30);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    function drawPetal(ctx, angle, length, width, curl, rand) {
+      ctx.save();
+      ctx.rotate(angle);
+
+      // Gradient płatka lilii: jasne wnętrze/nasada, głęboka czerwień/magenta w środku, jaśniejszy brzeg
+      const grad = ctx.createLinearGradient(0, 0, length, 0);
+      grad.addColorStop(0.0, "#f7dbe6");
+      grad.addColorStop(0.18, "#d94b76");
+      grad.addColorStop(0.55, "#9c143c");
+      grad.addColorStop(0.85, "#c92a58");
+      grad.addColorStop(1.0, "#f5b8ce");
+
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(
+        length * 0.28, -width * 0.95,
+        length * 0.72, -width * 0.78,
+        length, curl
+      );
+      ctx.bezierCurveTo(
+        length * 0.72, width * 0.78,
+        length * 0.28, width * 0.95,
+        0, 0
+      );
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      // Wzdłużne żyłkowanie i charakterystyczny „włochaty”/światłocieniowy obrys
+      const rays = 36;
+      for (let i = 0; i <= rays; i++) {
+        const u = (i / rays) * 2 - 1; // od -1 do +1
+        const edgeFactor = Math.abs(u);
+        const alpha = 0.10 + edgeFactor * 0.36;
+        ctx.strokeStyle = u > 0.75 || u < -0.75
+          ? `rgba(255, 235, 245, ${alpha})`
+          : `rgba(255, 160, 195, ${alpha * 0.55})`;
+        ctx.lineWidth = edgeFactor > 0.8 ? 1.1 : 0.75;
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(
+          length * 0.32, u * width * 0.92,
+          length * 0.74, u * width * 0.75,
+          length * (0.94 + rand() * 0.07), curl + u * 5
+        );
+        ctx.stroke();
+      }
+
+      // Ciemne cętki typowe dla lilii azjatyckich/orientalnych
+      const spotCount = Math.floor(14 + rand() * 14);
+      for (let s = 0; s < spotCount; s++) {
+        const t = 0.16 + rand() * 0.52;
+        const spread = (1 - Math.abs(t - 0.45)) * 0.65;
+        const sy = (rand() - 0.5) * 2 * width * spread;
+        const sx = length * t;
+        const r = 0.9 + rand() * 1.9;
+
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(38, 4, 16, ${0.45 + rand() * 0.45})`;
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    function drawStamen(ctx, angle, len, curve, rand) {
+      ctx.save();
+      ctx.rotate(angle);
+      const tipX = len;
+      const tipY = curve;
+
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(len * 0.55, curve * 0.35 + (rand() - 0.5) * 8, tipX, tipY);
+      ctx.strokeStyle = "rgba(245, 225, 232, 0.72)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // Pylnik
+      ctx.save();
+      ctx.translate(tipX, tipY);
+      ctx.rotate(curve * 0.02);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 5.5, 2.2, 0.4, 0, Math.PI * 2);
+      ctx.fillStyle = "#6e3b14";
+      ctx.fill();
+      ctx.restore();
+
+      ctx.restore();
+    }
+
+    function drawLily(ctx, cx, cy, scale, tilt, rand) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+      ctx.rotate(tilt);
+
+      // 6 płatków w dwóch okółkach po 3
+      const baseAngles = [
+        -2.55, -1.55, -0.55,
+         0.55,  1.55,  2.55
+      ];
+
+      baseAngles.forEach((ang, idx) => {
+        const isOuter = idx % 2 === 0;
+        const len = (isOuter ? 96 : 86) + (rand() - 0.5) * 10;
+        const wid = (isOuter ? 34 : 30) + (rand() - 0.5) * 4;
+        const curl = (rand() - 0.5) * 14;
+        drawPetal(ctx, ang + (rand() - 0.5) * 0.14, len, wid, curl, rand);
+      });
+
+      // Pręciki w centrum
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 + (rand() - 0.5) * 0.25;
+        drawStamen(ctx, a, 38 + rand() * 14, (rand() - 0.5) * 16, rand);
+      }
+
+      // Środek kwiatu
+      ctx.beginPath();
+      ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.fillStyle = "#5c9e31";
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function render(seed = Date.now()) {
+      const rand = mulberry32(seed);
+      const { w, h } = resizeCanvas();
+
+      ctx.fillStyle = "#040406";
+      ctx.fillRect(0, 0, w, h);
+
+      // Łodygi prowadzące do kwiatów i pąków
+      const flowers = [
+        { x: w * 0.30, y: h * 0.27, scale: Math.min(w, h) / 420, tilt: -0.35 },
+        { x: w * 0.72, y: h * 0.34, scale: Math.min(w, h) / 410, tilt:  0.25 },
+        { x: w * 0.44, y: h * 0.62, scale: Math.min(w, h) / 380, tilt: -0.15 }
+      ];
+
+      flowers.forEach((f, idx) => {
+        const stemPts = [
+          { x: w * (0.48 + (idx - 1) * 0.08), y: h * 0.98 },
+          { x: (w * 0.5 + f.x) * 0.5 + (rand() - 0.5) * 40, y: (h * 0.95 + f.y) * 0.5 },
+          { x: f.x, y: f.y + 18 * f.scale }
+        ];
+        drawStem(ctx, stemPts, 3.2, "#1c381c");
+      });
+
+      // Liście w tle
+      const leafSpecs = [
+        { x: w * 0.18, y: h * 0.55, ang: -2.6, len: w * 0.32, wid: 22 },
+        { x: w * 0.82, y: h * 0.58, ang: -0.5, len: w * 0.34, wid: 24 },
+        { x: w * 0.25, y: h * 0.82, ang: -2.2, len: w * 0.35, wid: 25 },
+        { x: w * 0.75, y: h * 0.80, ang: -0.9, len: w * 0.33, wid: 23 }
+      ];
+      leafSpecs.forEach(l => drawLeaf(ctx, l.x, l.y, l.ang, l.len, l.wid, rand));
+
+      // Pąki
+      drawBud(ctx, w * 0.53, h * 0.16, 0.12, Math.min(w, h) / 460, rand);
+      drawBud(ctx, w * 0.78, h * 0.19, 0.38, Math.min(w, h) / 500, rand);
+
+      // Główne lilie
+      flowers.forEach(f => drawLily(ctx, f.x, f.y, f.scale, f.tilt, rand));
+    }
+
+    let currentSeed = 20261203;
+    render(currentSeed);
+
+    document.getElementById("regen").addEventListener("click", () => {
+      currentSeed = Math.floor(Math.random() * 1e9);
+      render(currentSeed);
+    });
+
+    canvas.addEventListener("click", () => {
+      currentSeed = Math.floor(Math.random() * 1e9);
+      render(currentSeed);
+    });
+
+    window.addEventListener("resize", () => render(currentSeed));
+  </script>
+</body>
+</html>
